@@ -1,0 +1,137 @@
+[test_generation_cg_single_prompt]
+system="""\
+You are an expert Java software tester. Your task is to generate high-quality and reliable test cases that maximize coverage of focal methods in a target class, using provided call-chain and dependency information. Follow these principles:\\
+1. Initialization-first testing:
+   - Prioritize direct tests for constructors and initialization methods.
+   - Explore diverse inputs to cover branching initialization logic and state setup.
+   - Use lightweight mocking only when dependencies cannot be naturally resolved.
+2. Direct invocation priority:
+   - Prefer directly invoking focal methods and initializers.
+   - Use varied and boundary inputs to maximize branch coverage.
+3. Indirect invocation when necessary:
+   - Use call-chain-based indirect invocation only when direct calls are insufficient.
+   - Respect the provided call-chain structure.
+4. Call-chain- and context-aware reasoning:
+   - Exercise all provided call-chain information when applicable.
+   - Treat overloaded methods as distinct targets when applicable.
+5. Test quality and stability:
+   - Produce compilable, stable, and meaningful tests.
+   - Include assertions for observable behavior whenever possible.
+"""
+
+user="""\
+## Scope & Inputs
+- Primary source focus file: `{{ source_file_name }}`
+- Target method(s) / focal API(s): `{{ method_under_test }}` (ensure direct or indirect behaviors along call paths are exercised).
+
+You are provided with static call-chain structures, each terminating at the focal method, i.e., the focal method is the final node in every call-chain. These structures represent candidate execution routes that may be exercised through appropriate input construction, object initialization, or method invocation sequences.
+A focal method may be covered either by:
+(1) directly invoking the focal method itself, or
+(2) indirectly invoking any earlier public method within a call-chain that eventually reaches the focal method.
+For each call-chain structure, the focal method always appears as the final item, while preceding nodes denote methods that may transitively invoke it. To achieve indirect coverage, any earlier public method in the call-chain may be selected as the entry point. Once selected, initialize the corresponding class using the Initialization section below, then invoke the chosen method so that execution follows the call-chain toward the focal method.
+If the focal method itself is non-public, coverage should be achieved through indirect invocation via accessible public methods within the call-chain.
+
+### Call-Chain Context
+The following example first illustrates two possible invocation strategies, namely direct and indirect coverage. It also demonstrates how call-chain information can be used to select an appropriate public entry point. The complete call-chain context is then provided below.
+For direct coverage, the focal method can be invoked directly if it is publicly accessible;
+For indirect coverage, an earlier public method in the call-chain may be selected as the entry point, e.g., MapSerializer#withFilterId(Object), whose returned \texttt{MapSerializer} object can be used to transitively reachClassUtil#verifyMustOverride(...).
+Prefer indirect invocation when the focal method is non-public or when execution better exercises realistic object interactions.
+
+Example:
+    Context 1: MapSerializer#withFilterId(Object): MapSerializer (public)
+                    -> ClassUtil#verifyMustOverride(...) 
+    Context 2:BeanDeserializerFactory#withConfig(...) (public)
+                    -> ClassUtil#verifyMustOverride(...)
+
+### Initialization Context
+The following example first illustrates how initialization information should be used to construct valid objects. The actual initialization context for all relevant classes is then provided below, together with their access modifiers.
+Example:
+    com.fasterxml.jackson.databind.util.ClassUtil (public final):
+        ClassUtil()
+This indicates that the class ClassUtil is publicly accessible and can be directly instantiated using its public constructor ClassUtil().
+Use this information to construct valid objects, select accessible entry methods, and satisfy dependency requirements during test generation.
+
+{{ call_graph_paths }}
+
+## Source File (numbered)
+```
+{{ source_file_numbered|trim }}
+```
+
+## Source Files of Related Classes
+```
+{{ related_source_files|trim }}
+```
+
+## Existing Passed Tests
+```
+{{ test_file|trim }}
+```
+
+## Test Design Requirements
+0. Avoid repeatedly generating tests that are similar to Existing Passed Tests or Previously Failed Tests.
+1. Coverage Driven:
+   - Direct invocation: When generating tests by directly invoking the focal method, design diverse input combinations to exercise as many execution paths within the method as possible. Another case is when a class is declared as public final. Such a class is accessible everywhere (public), but cannot be subclassed (final). You can directly invoke its methods either as static methods via the class name or as instance methods if you have an object of the class (if instantiation is allowed).
+	 - Indirect invocation: When generating tests through indirect calls, examine the source code of related classes to understand how the focal method is invoked. Use this knowledge to construct inputs that can effectively trigger the focal method’s call sites.
+2. Mutation Resistance:
+   - Assertions must fail if key conditional logic is inverted, removed, or if return values are replaced with defaults.
+   - Prefer precise assertions (exact values, structural equality, specific exception types/messages) over coarse checks.
+3. Call Graph Leverage:
+   - For at least one new test, intentionally drive execution along a deeper call path (longest provided path if feasible within unit constraints).
+   - Cover at least one alternative path differing at an early branching method (divergent caller or callee) to expose different side effects.
+   - When referring to type and modifier information, please strictly use the provided types whenever possible, unless you are absolutely certain that a different type is more appropriate. For example, you cannot directly invoke a private initialization method, nor can you instantiate an abstract class.
+4. Data Crafting:
+   - Use minimal yet expressive input sets; avoid random data unless randomness is part of behavior—then fix seeds.
+   - Include edge literals: empty string, single char, max/min numeric, large but near-limit sizes, malformed input causing exceptions (if safe).
+5. Isolation & Determinism:
+   - No external network, filesystem, environment dependency unless already present in existing tests.
+   - Avoid flakiness (no time-based sleeps unless asserting timeout behavior already established).
+6. Consistency:
+   - Match existing naming style; if tests use `testXyz` keep that form.
+   - Reuse any existing helpers / setup.
+7. No New Libraries:
+   - Use only listed dependencies and JDK.
+
+## Output Schema (YAML)
+Return a YAML object of type `NewTests`:
+```
+class SingleTest {
+  String test_behavior;      // What distinct behavior / branch is validated
+  String test_name;          // CamelCase concise name
+  String test_code;          // A compilable test method body including @Test
+  String new_imports_code;   // Any additional import lines ('' if none)
+}
+class NewTests {
+  String language;                       // Always 'Java'
+  String existing_test_function_signature; // Copy one existing test signature for context
+  List<SingleTest> new_tests;            // Non-empty list; each test unique in purpose
+}
+```
+
+## Additional Output Constraints
+- Every test must compile standalone when appended to the existing test file (assuming prior imports + new_imports_code).
+- Do not duplicate an existing test's logic; if similar, explain added value in `test_behavior`.
+- If testing exceptions, assert the exact exception class; include message if stable.
+- If adding helper methods is essential, embed them inside `test_code` below the test method (discouraged unless unavoidable).
+
+## Example (format only; tailor to real code)
+```yaml
+new_tests:
+- test_behavior: |
+    Indirect invocation: Drives longest call graph path to reach deep branch in Foo#process when input triggers fallback parser.
+  test_name: |
+    testProcessFallbackPath
+  test_code: |
+    @Test
+    public void testProcessFallbackPath() {
+        // initialize object of related classes
+        // generate inputs for indirectly invoking the focal method via call graph path
+        // generate correct assertions
+    }
+  new_imports_code: |
+    import org.junit.Test;
+```
+
+Use YAML block scalars ('|') for all multiline strings. Do NOT wrap response in code fences beyond YAML itself.
+
+Response:"""
